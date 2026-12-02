@@ -815,6 +815,7 @@
     .bw-session-opt:hover { border-color: var(--sage); background: var(--sage-pale); }
     .bw-session-opt.bw-selected { border-color: var(--amber); background: var(--amber-pale); }
     .bw-opt-label { font-size: 0.875rem; font-weight: 600; color: var(--text); }
+    .bw-opt-year { display:inline-block; margin-top:0.2rem; background:var(--sage-pale); color:var(--brown-mid); font-size:0.78rem; font-weight:800; padding:0.15rem 0.6rem; border-radius:20px; }
     .bw-opt-sub { font-size: 0.75rem; color: var(--text-light); margin-top: 0.1rem; }
     @media (max-width: 600px) { .bw-time-break { display: block; } }
     .bw-opt-price { font-size: 0.95rem; font-weight: 700; color: var(--text); flex-shrink: 0; margin-left: 0.75rem; }
@@ -1369,7 +1370,8 @@
                 <input type="checkbox" id="bw-tc-checkbox" />
                 <label for="bw-tc-checkbox">I have read and agree to the <a href="terms.html" target="_blank">Terms and Conditions</a> of Believe to Achieve Tuition.</label>
               </div>
-              <button class="bw-btn bw-btn-primary" onclick="bwSubmitBooking()">Confirm Booking &amp; Send Details</button>
+              <button class="bw-btn bw-btn-primary" id="bw-confirm-btn" onclick="bwSubmitBooking()" disabled>Confirm Booking &amp; Send Details</button>
+              <div style="font-size:0.78rem;color:var(--text-light);margin-top:0.5rem;">All fields are required, and the Terms &amp; Conditions box must be ticked before you can confirm.</div>
               <div class="bw-error-note" id="bw-error-note"></div>
             </div>
 
@@ -1944,14 +1946,23 @@ function bwToDS(date) {
 function bwSpaces(ds, slotKey) {
   const av = BW_AVAILABILITY[ds];
   if (!av) return 0;
-  return av[slotKey] ?? 0;
+  const v = av[slotKey];
+  if (v !== null && typeof v === 'object') return v.spaces ?? 0;
+  return v ?? 0;
+}
+
+// Optional label (e.g. "Year 1/2") and optional price override for a slot
+function bwSlotEntry(ds, slotKey) {
+  const av = BW_AVAILABILITY[ds];
+  const v = av ? av[slotKey] : null;
+  return (v !== null && typeof v === 'object') ? v : {};
 }
 
 // For calendar dot colour: looks at all slots for that date, whatever times they are
 function bwDateOverallStatus(ds) {
   const av = BW_AVAILABILITY[ds];
   if (!av) return 'hidden';
-  const values = Object.keys(av).map(k => av[k] ?? 0);
+  const values = Object.keys(av).map(k => bwSpaces(ds, k));
   if (values.length === 0) return 'hidden';
   if (values.every(v => v <= 0)) return 'full';
   if (values.every(v => v >= 4)) return 'avail';
@@ -1986,19 +1997,24 @@ function bwFormatTime(mins) {
 }
 
 // Builds a full slot object (label, price, etc.) for a given availability.json key.
-function bwSlotFromKey(key) {
+function bwSlotFromKey(key, ds) {
   const p = bwParseSlotKey(key);
   if (!p) return null;
   const hours     = p.hours;
   const timeLabel = bwFormatTime(p.startMin) + '–' + bwFormatTime(p.endMin);
   const hourLabel = (hours === 1 ? '1 Hour' : hours + ' Hours');
-  const basePrice = Math.round(hours * BW_STANDARD_RATE_PER_HOUR);
+  const entry     = bwSlotEntry(ds, key);
+  const basePrice = (typeof entry.price === 'number') ? entry.price : Math.round(hours * BW_STANDARD_RATE_PER_HOUR);
+  const label     = entry.label ? String(entry.label) : '';
+  const session   = hourLabel + ' (' + timeLabel + ')';
   return {
     key: key,
     startMin: p.startMin,
     hours: hours,
     basePrice: basePrice,
-    session: hourLabel + ' (' + timeLabel + ')'
+    session: session,
+    label: label,
+    display: label ? (session + ' — ' + label) : session
   };
 }
 
@@ -2007,7 +2023,7 @@ function bwGetSlotsForDate(ds) {
   const av = BW_AVAILABILITY[ds];
   if (!av) return [];
   return Object.keys(av)
-    .map(bwSlotFromKey)
+    .map(k => bwSlotFromKey(k, ds))
     .filter(s => s !== null)
     .sort((a, b) => a.startMin - b.startMin);
 }
@@ -2031,7 +2047,7 @@ function bwFriendlyDate(ds) {
 // ── Step navigation ───────────────────────────────────────────────────────────
 
 function bwGoTo(step) {
-  if (step === 4) bwBuildBookingSummary();
+  if (step === 4) { bwBuildBookingSummary(); bwUpdateConfirmBtn(); }
   document.querySelectorAll('.bw-section').forEach(s => s.classList.remove('bw-active'));
   document.getElementById('bw-step-' + step).classList.add('bw-active');
   const steps = [1, 2, 3, 4];
@@ -2145,6 +2161,7 @@ function bwRenderSlotPicker() {
     el.innerHTML = `
       <div>
         <div class="bw-opt-label">${slot.session}</div>
+        ${slot.label ? `<div class="bw-opt-year">${slot.label}</div>` : ''}
         <div style="margin-top:0.25rem;">${spacesText}</div>
       </div>
       <div class="bw-opt-price">£${slot.basePrice}</div>`;
@@ -2182,7 +2199,7 @@ function bwRenderChildrenStep() {
   // Summary note at top
   document.getElementById('bw-step3-summary-note').innerHTML =
     '📅 <strong>' + bwFriendlyDate(bwSelectedDate) + '</strong> &nbsp;·&nbsp; ' +
-    bwSelectedSlot.session + ' &nbsp;·&nbsp; <strong>' + bwMaxChildren() + ' space' + (bwMaxChildren() === 1 ? '' : 's') + ' left</strong>';
+    bwSelectedSlot.display + ' &nbsp;·&nbsp; <strong>' + bwMaxChildren() + ' space' + (bwMaxChildren() === 1 ? '' : 's') + ' left</strong>';
 
   // Children list
   const hasSibling = count >= 2;
@@ -2202,7 +2219,7 @@ function bwRenderChildrenStep() {
         <button class="bw-remove-child-btn" type="button" onclick="bwRemoveChild(${c.id})">✕ Remove</button>
       </div>
       <div class="bw-child-session-row">
-        <div><div class="bw-s-label">${bwSelectedSlot.session}</div></div>
+        <div><div class="bw-s-label">${bwSelectedSlot.display}</div></div>
         <div class="bw-s-price">${priceHTML}</div>
       </div>
     </div>`;
@@ -2294,7 +2311,7 @@ function bwBuildBookingSummary() {
     const price = hasSibling
       ? Math.round(BW_SIBLING_RATE * bwSelectedSlot.hours)
       : bwSelectedSlot.basePrice;
-    html += `<div class="bw-bs-row"><span style="font-weight:700;">${c.name}</span><span>${bwSelectedSlot.session}</span></div>`;
+    html += `<div class="bw-bs-row"><span style="font-weight:700;">${c.name}</span><span>${bwSelectedSlot.display}</span></div>`;
     if (hasSibling) {
       html += `<div class="bw-bs-row"><span style="padding-left:0.5rem;opacity:0.45">Standard</span><span style="text-decoration:line-through;opacity:0.45">£${bwSelectedSlot.basePrice}</span></div>`;
       html += `<div class="bw-bs-row bw-disc"><span style="padding-left:0.5rem">Sibling rate</span><span>£${price}</span></div>`;
@@ -2313,6 +2330,28 @@ function bwBuildBookingSummary() {
   document.getElementById('bw-booking-summary').innerHTML = html;
 }
 
+function bwDetailsValid() {
+  const g = id => document.getElementById(id);
+  const first = g('bw-first-name').value.trim();
+  const last  = g('bw-last-name').value.trim();
+  const email = g('bw-email').value.trim();
+  const phone = g('bw-phone').value.trim();
+  const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+  const phoneOk = phone.replace(/[^0-9]/g, '').length >= 10;
+  return !!(first && last && emailOk && phoneOk && g('bw-tc-checkbox').checked);
+}
+
+function bwUpdateConfirmBtn() {
+  const btn = document.getElementById('bw-confirm-btn');
+  if (btn) btn.disabled = !bwDetailsValid();
+}
+
+['bw-first-name','bw-last-name','bw-email','bw-phone'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('input', bwUpdateConfirmBtn);
+});
+document.getElementById('bw-tc-checkbox').addEventListener('change', bwUpdateConfirmBtn);
+
 async function bwSubmitBooking() {
   const first = document.getElementById('bw-first-name').value.trim();
   const last  = document.getElementById('bw-last-name').value.trim();
@@ -2322,8 +2361,8 @@ async function bwSubmitBooking() {
   const errEl = document.getElementById('bw-error-note');
   errEl.style.display = 'none';
 
-  if (!first || !last || !email || !phone) {
-    errEl.textContent = 'Please fill in all fields.'; errEl.style.display = 'block'; return;
+  if (!bwDetailsValid()) {
+    errEl.textContent = 'Please enter your first name, surname, a valid email address and a phone number, and tick the Terms and Conditions.'; errEl.style.display = 'block'; return;
   }
   if (!tcOk) {
     errEl.textContent = 'Please read and agree to the Terms and Conditions to continue.';
@@ -2336,7 +2375,7 @@ async function bwSubmitBooking() {
   const dateLabel   = bwFriendlyDate(bwSelectedDate);
   const childLines  = bwChildren.map((c, i) => {
     const price = hasSibling ? Math.round(BW_SIBLING_RATE * bwSelectedSlot.hours) : bwSelectedSlot.basePrice;
-    return `Child ${i + 1}: ${c.name}\nSession: ${bwSelectedSlot.session}\nPrice: £${price}${hasSibling ? ' (sibling rate)' : ''}`;
+    return `Child ${i + 1}: ${c.name}\nSession: ${bwSelectedSlot.display}\nPrice: £${price}${hasSibling ? ' (sibling rate)' : ''}`;
   }).join('\n\n');
   const summaryText = childLines + `\n\nDate: ${dateLabel}\nTotal due: £${totalDue}`;
   const payRef      = (first[0] + last).replace(/\s/g,'').toUpperCase() + '-' + bwSelectedDate.replace(/-/g,'');
@@ -2368,7 +2407,7 @@ function bwShowSuccess(dateLabel, totalDue) {
   const hasSibling = bwChildren.length >= 2;
   let html = '';
   bwChildren.forEach(c => {
-    html += `<div class="bw-bs-row"><span style="font-weight:700;">${c.name}</span><span>${bwSelectedSlot.session}</span></div>`;
+    html += `<div class="bw-bs-row"><span style="font-weight:700;">${c.name}</span><span>${bwSelectedSlot.display}</span></div>`;
   });
   if (hasSibling) html += `<div class="bw-bs-row bw-disc"><span>Sibling discount applied</span></div>`;
   html += `<div class="bw-bs-row"><span>Date</span><span>${dateLabel}</span></div>`;
